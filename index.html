@@ -1,0 +1,1094 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Menu, X, DollarSign, Package, ShoppingCart, Loader2, User, Image, PlusCircle, Trash2, Edit, ArrowLeft, History 
+} from 'lucide-react'; 
+
+// --- CONSTANTS & UTILITIES ---
+
+const APP_KEY = 'cantinos_sman1_dramaga_local';
+
+/**
+ * Utility function to format numbers as Indonesian Rupiah (IDR).
+ */
+const formatRupiah = (amount) => {
+  return new Intl.NumberFormat('id-ID', {
+    style: 'currency',
+    currency: 'IDR',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(amount);
+};
+
+// --- MOCK DATA FOR DEMO ---
+const MOCK_MENU = [
+  { id: 'm001', name: 'Nasi Goreng Spesial', desc: 'Nasi digoreng dengan bumbu rahasia, telur, dan bakso.', price: 15000, category: 'Makanan', stock: 10, imageUrl: 'https://placehold.co/100x100/1f7a4c/ffffff?text=NG', isAvailable: true },
+  { id: 'm002', name: 'Es Teh Manis', desc: 'Teh seduh segar dengan gula asli.', price: 5000, category: 'Minuman', stock: 50, imageUrl: 'https://placehold.co/100x100/1f7a4c/ffffff?text=ET', isAvailable: true },
+  { id: 'm003', name: 'Roti Bakar Keju', desc: 'Roti panggang dengan keju dan susu kental manis.', price: 12000, category: 'Snack', stock: 0, imageUrl: 'https://placehold.co/100x100/1f7a4c/ffffff?text=RB', isAvailable: false },
+  { id: 'm004', name: 'Ayam Geprek', desc: 'Ayam goreng tepung renyah dengan sambal pedas level 1-5.', price: 18000, category: 'Makanan', stock: 7, imageUrl: 'https://placehold.co/100x100/1f7a4c/ffffff?text=AG', isAvailable: true },
+];
+
+const initialUserState = {
+  isLoggedIn: false,
+  role: 'tamu', 
+  profile: {
+    name: 'Pengunjung',
+    nisNip: '-',
+    class: 'N/A',
+    balance: 0,
+    photoUrl: 'https://placehold.co/100x100/4a5568/ffffff?text=U', // Default profile photo
+  },
+};
+
+// --- LOCAL STORAGE HANDLERS ---
+const loadInitialState = () => {
+    const storedState = localStorage.getItem(APP_KEY);
+    if (storedState) {
+        return JSON.parse(storedState);
+    }
+    return {
+        userState: { ...initialUserState, isLoggedIn: false }, // Force login screen initially
+        menu: MOCK_MENU.map(item => ({ ...item, isAvailable: item.stock > 0 })),
+        history: [],
+        cart: [],
+    };
+};
+
+const saveStateToLocalStorage = (state) => {
+    localStorage.setItem(APP_KEY, JSON.stringify(state));
+};
+
+// --- COMPONENTS ---
+
+const PrimaryButton = ({ children, onClick, disabled = false, className = '', type = 'button' }) => (
+  <button
+    type={type}
+    onClick={onClick}
+    disabled={disabled}
+    className={`w-full py-3 px-4 rounded-xl font-semibold transition-all duration-200 flex items-center justify-center
+                ${disabled ? 'bg-gray-700 text-gray-400 cursor-not-allowed' : 'bg-[#1f7a4c] hover:bg-[#1a6840] text-white shadow-lg shadow-[#1f7a4c]/50'}
+                ${className}`}
+  >
+    {children}
+  </button>
+);
+
+const LoadingSpinner = ({ text = "Memuat aplikasi..." }) => (
+  <div className="flex flex-col items-center justify-center p-8 text-gray-400 h-screen">
+    <Loader2 className="w-8 h-8 animate-spin text-[#1f7a4c]" />
+    <p className="mt-3 text-sm">{text}</p>
+  </div>
+);
+
+/**
+ * Back button for non-primary views.
+ */
+const BackButton = ({ goBack }) => (
+    <button
+        onClick={goBack}
+        className="text-gray-400 hover:text-white transition-colors p-2 rounded-full bg-[#1a2430] absolute top-4 left-4 z-10 shadow-lg"
+        title="Kembali"
+    >
+        <ArrowLeft size={24} />
+    </button>
+);
+
+/**
+ * Menu item card for students/teachers.
+ */
+const MenuCard = ({ item, onOrder }) => (
+  <div className={`flex items-center p-4 rounded-xl shadow-lg transition-all duration-300 
+                  ${item.isAvailable ? 'bg-[#1a2430] hover:bg-[#222e40]' : 'bg-gray-800 opacity-60 cursor-not-allowed'}`}>
+    {/* Product Image */}
+    <div className="flex-shrink-0 w-16 h-16 mr-4 rounded-lg overflow-hidden border border-[#1f7a4c]">
+      <img 
+        src={item.imageUrl} 
+        alt={item.name} 
+        className="object-cover w-full h-full" 
+        onError={(e) => { e.target.src = `https://placehold.co/64x64/333/fff?text=${item.name.split(' ').map(n => n[0]).join('')}` }} 
+      />
+    </div>
+
+    {/* Product Details */}
+    <div className="flex-grow">
+      <h3 className={`text-lg font-semibold ${item.isAvailable ? 'text-gray-100' : 'text-gray-400'}`}>{item.name}</h3>
+      <p className="text-sm text-gray-400 truncate">{item.desc}</p>
+      <p className="text-md font-bold text-[#1f7a4c] mt-1">{formatRupiah(item.price)}</p>
+    </div>
+
+    {/* Action Button */}
+    <div className="flex-shrink-0 ml-4 w-24">
+      {item.isAvailable ? (
+        <PrimaryButton onClick={() => onOrder(item)} className="text-sm py-2 px-3">
+          Beli
+        </PrimaryButton>
+      ) : (
+        <span className="block text-center text-xs text-red-500 font-medium">Habis</span>
+      )}
+    </div>
+  </div>
+);
+
+/**
+ * Displays the list of menu items for student/guest users.
+ */
+const SiswaMenu = ({ menu, onAddToCart, user }) => {
+  const [activeCategory, setActiveCategory] = useState('Semua');
+  const categories = useMemo(() => ['Semua', ...new Set(menu.map(item => item.category))], [menu]);
+
+  const filteredMenu = menu.filter(item => 
+    activeCategory === 'Semua' || item.category === activeCategory
+  );
+
+  return (
+    <div className="p-4 md:p-6 pt-20 pb-28">
+      <h1 className="text-3xl font-bold text-gray-100 mb-2">👋 Selamat Datang, {user.profile.name}</h1>
+      <p className="text-gray-400 mb-6">Saldo Anda: <span className="text-[#1f7a4c] font-bold">{formatRupiah(user.profile.balance)}</span></p>
+      
+      {/* Category Filter */}
+      <div className="flex space-x-2 overflow-x-auto mb-6 pb-2 border-b border-gray-700">
+        {categories.map(cat => (
+          <button
+            key={cat}
+            onClick={() => setActiveCategory(cat)}
+            className={`px-4 py-2 rounded-full text-sm font-medium transition-colors duration-200 flex-shrink-0
+              ${activeCategory === cat ? 'bg-[#1f7a4c] text-white' : 'bg-gray-800 text-gray-300 hover:bg-gray-700'}`}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+
+      {/* Menu List */}
+      <h2 className="text-xl font-semibold text-gray-200 mb-4">Pilih Menu Hari Ini 🍔</h2>
+      <div className="space-y-4">
+        {filteredMenu.length > 0 ? (
+          filteredMenu.map(item => (
+            <MenuCard key={item.id} item={item} onOrder={onAddToCart} />
+          ))
+        ) : (
+          <p className="text-gray-500 text-center py-10">Tidak ada menu yang tersedia di kategori ini.</p>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/**
+ * Admin Dashboard (Simplified for Local State)
+ */
+const AdminDashboard = ({ setView }) => {
+  return (
+    <div className="p-4 md:p-6 pt-20 pb-20">
+      <h1 className="text-3xl font-bold text-gray-100 mb-6">🔑 Dashboard Admin Kantin</h1>
+      
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <PrimaryButton 
+          className="bg-blue-600 hover:bg-blue-700 shadow-blue-600/50 text-base" 
+          onClick={() => setView('menu_admin')}
+        >
+          <Package className="inline w-5 h-5 mr-2" /> Kelola Menu & Stok
+        </PrimaryButton>
+        <PrimaryButton 
+          className="bg-purple-600 hover:bg-purple-700 shadow-purple-600/50 text-base" 
+          onClick={() => alert('Fitur Laporan hanya tersedia di versi database.')}
+        >
+          <DollarSign className="inline w-5 h-5 mr-2" /> Lihat Laporan (Demo)
+        </PrimaryButton>
+      </div>
+
+      <p className="mt-8 text-gray-500 text-sm">Mode lokal: Fokus pada manajemen menu.</p>
+    </div>
+  );
+};
+
+/**
+ * Screen for managing user profile and profile picture.
+ */
+const ProfileScreen = ({ userState, goBack, handleUpdateProfile, getRoleDisplayName, setMessage }) => {
+    const [newPhotoUrl, setNewPhotoUrl] = useState(userState.profile.photoUrl);
+    const [isEditing, setIsEditing] = useState(false);
+
+    const handleSave = () => {
+        if (!newPhotoUrl.startsWith('http')) {
+            setMessage("Error: URL foto harus dimulai dengan http/https.");
+            return;
+        }
+
+        handleUpdateProfile({ photoUrl: newPhotoUrl });
+        setIsEditing(false);
+    };
+
+    return (
+        <div className="p-4 md:p-6 pt-20 pb-28">
+            <BackButton goBack={goBack} />
+            <h1 className="text-3xl font-bold text-gray-100 mb-6">Profil Pengguna 🧑‍💻</h1>
+
+            <div className="flex flex-col items-center bg-[#1a2430] p-6 rounded-2xl shadow-xl mb-8 border border-gray-700">
+                {/* Profile Photo Area */}
+                <div className="relative w-32 h-32 mb-4">
+                    <img
+                        src={userState.profile.photoUrl || 'https://placehold.co/128x128/4a5568/ffffff?text=U'}
+                        alt="Foto Profil"
+                        className="w-full h-full object-cover rounded-full border-4 border-[#1f7a4c]"
+                        onError={(e) => { e.target.src = 'https://placehold.co/128x128/4a5568/ffffff?text=U' }}
+                    />
+                </div>
+
+                <h2 className="text-xl font-bold text-gray-100">{userState.profile.name}</h2>
+                <span className="text-md text-[#1f7a4c] font-medium">{getRoleDisplayName(userState.role)}</span>
+                <p className="text-gray-400 text-sm mt-1">NIS/NIP: {userState.profile.nisNip}</p>
+            </div>
+
+            <div className="bg-[#1a2430] p-6 rounded-xl shadow-lg space-y-4">
+                <h3 className="text-xl font-semibold text-gray-200">Informasi Saldo</h3>
+                <div className="flex justify-between items-center p-3 rounded-lg border border-gray-700 bg-gray-800">
+                    <DollarSign className="w-6 h-6 text-yellow-400" />
+                    <span className="text-lg text-gray-300">Saldo Dompet Sekolah</span>
+                    <span className="text-xl font-bold text-yellow-400">{formatRupiah(userState.profile.balance)}</span>
+                </div>
+                
+                <h3 className="text-xl font-semibold text-gray-200 pt-4 border-t border-gray-700">Ganti Foto Profil</h3>
+                {!isEditing ? (
+                    <PrimaryButton onClick={() => setIsEditing(true)} className="bg-blue-600 hover:bg-blue-700 shadow-blue-600/50 text-sm">
+                        Ganti Foto
+                    </PrimaryButton>
+                ) : (
+                    <div className="space-y-3">
+                        <p className="text-gray-400 text-sm">Masukkan *URL Gambar* baru:</p>
+                        <input
+                            type="text"
+                            value={newPhotoUrl}
+                            onChange={(e) => setNewPhotoUrl(e.target.value)}
+                            placeholder="URL Gambar Profil Baru"
+                            className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 focus:border-[#1f7a4c] focus:ring-1 focus:ring-[#1f7a4c] outline-none"
+                        />
+                        <div className="flex space-x-3">
+                            <button onClick={() => setIsEditing(false)} className="w-1/2 py-3 px-4 rounded-xl font-semibold text-gray-300 bg-gray-700 hover:bg-gray-600 transition-colors">Batal</button>
+                            <PrimaryButton onClick={handleSave} className="w-1/2">Simpan Foto</PrimaryButton>
+                        </div>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+/**
+ * Screen for Canteen Admin to manage Menu items and their photos/stock.
+ */
+const AdminMenuManagement = ({ menu, goBack, setMessage, handleSaveMenu, handleDeleteMenu }) => {
+    const [isModalOpen, setIsModalOpen] = useState(false);
+    const [editingItem, setEditingItem] = useState(null); // null for new item, object for edit
+
+    const initialFormState = {
+        id: '', name: '', desc: '', price: 0, category: 'Makanan', stock: 0, imageUrl: ''
+    };
+    const [form, setForm] = useState(initialFormState);
+
+    const openModal = (item = null) => {
+        if (item) {
+            setEditingItem(item);
+            setForm(item);
+        } else {
+            setEditingItem(null);
+            setForm(initialFormState);
+        }
+        setIsModalOpen(true);
+    };
+
+    const handleFormChange = (e) => {
+        const { name, value, type } = e.target;
+        setForm(prev => ({
+            ...prev,
+            [name]: type === 'number' ? parseInt(value) || 0 : value
+        }));
+    };
+
+    const handleSubmit = (e) => {
+        e.preventDefault();
+        // Simple form validation
+        if (!form.name || form.price <= 0 || !form.category) {
+            setMessage("Error: Nama, Harga, dan Kategori harus diisi.");
+            return;
+        }
+        
+        // Default image if none provided
+        const finalForm = {
+            ...form,
+            id: editingItem ? editingItem.id : 'm' + Date.now(), // Generate new ID if not editing
+            imageUrl: form.imageUrl || `https://placehold.co/100x100/1f7a4c/ffffff?text=${form.name.split(' ').map(n => n[0]).join('')}`
+        };
+
+        handleSaveMenu(finalForm, editingItem);
+        setIsModalOpen(false);
+    };
+
+    const MenuManagementItem = ({ item }) => (
+        <div className="flex items-center p-4 bg-gray-800 rounded-xl shadow-md justify-between">
+            <div className="flex items-center space-x-3">
+                <img 
+                    src={item.imageUrl} 
+                    alt={item.name} 
+                    className="w-12 h-12 rounded-lg object-cover border border-gray-600"
+                    onError={(e) => { e.target.src = `https://placehold.co/48x48/1f7a4c/ffffff?text=${item.name.split(' ').map(n => n[0]).join('')}` }}
+                />
+                <div>
+                    <p className="text-gray-100 font-semibold">{item.name}</p>
+                    <p className={`text-sm ${item.stock > 0 ? 'text-[#1f7a4c]' : 'text-red-500'}`}>Stok: {item.stock}</p>
+                </div>
+            </div>
+            
+            <div className="flex space-x-2">
+                <button 
+                    onClick={() => openModal(item)}
+                    className="p-2 rounded-full bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                    title="Edit Menu"
+                >
+                    <Edit size={16} />
+                </button>
+                <button 
+                    onClick={() => handleDeleteMenu(item.id)}
+                    className="p-2 rounded-full bg-red-600 hover:bg-red-700 text-white transition-colors"
+                    title="Hapus Menu"
+                >
+                    <Trash2 size={16} />
+                </button>
+            </div>
+        </div>
+    );
+
+    const Modal = () => (
+        <div className="fixed inset-0 bg-black bg-opacity-70 z-50 flex items-center justify-center p-4">
+            <div className="bg-[#0f172a] w-full max-w-lg p-6 rounded-2xl shadow-2xl border border-gray-700">
+                <div className="flex justify-between items-center mb-6 border-b border-gray-700 pb-3">
+                    <h3 className="text-2xl font-bold text-gray-100">{editingItem ? '✏️ Edit Menu' : '➕ Tambah Menu Baru'}</h3>
+                    <button onClick={() => setIsModalOpen(false)} className="text-gray-400 hover:text-white"><X size={24} /></button>
+                </div>
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                    <input
+                        type="text" name="name" placeholder="Nama Produk (Contoh: Nasi Goreng)" required
+                        value={form.name} onChange={handleFormChange}
+                        className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 outline-none"
+                    />
+                    <input
+                        type="number" name="price" placeholder="Harga (Rp)" required
+                        value={form.price} onChange={handleFormChange}
+                        className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 outline-none"
+                    />
+                    <input
+                        type="number" name="stock" placeholder="Stok Tersedia" required
+                        value={form.stock} onChange={handleFormChange}
+                        className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 outline-none"
+                    />
+                    <select
+                        name="category" value={form.category} onChange={handleFormChange} required
+                        className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 outline-none"
+                    >
+                        <option value="Makanan">Makanan</option>
+                        <option value="Minuman">Minuman</option>
+                        <option value="Snack">Snack</option>
+                        <option value="Lainnya">Lainnya</option>
+                    </select>
+                    <textarea
+                        name="desc" placeholder="Deskripsi Singkat"
+                        value={form.desc} onChange={handleFormChange}
+                        className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 outline-none h-20"
+                    />
+                    
+                    {/* Image URL Input (for food photo) */}
+                    <div>
+                        <p className="text-gray-400 text-sm mb-1">URL Foto Makanan (Contoh: https://link.to/nasi.jpg)</p>
+                        <input
+                            type="text" name="imageUrl" placeholder="URL Gambar Produk"
+                            value={form.imageUrl} onChange={handleFormChange}
+                            className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 outline-none"
+                        />
+                    </div>
+
+                    <PrimaryButton type="submit" className="mt-4">
+                        {editingItem ? 'Simpan Perubahan' : 'Tambahkan Menu'}
+                    </PrimaryButton>
+                </form>
+            </div>
+        </div>
+    );
+
+    return (
+        <div className="p-4 md:p-6 pt-20 pb-20">
+            <BackButton goBack={goBack} />
+            <h1 className="text-3xl font-bold text-gray-100 mb-6">Kelola Menu Kantin 🛠️</h1>
+
+            <PrimaryButton onClick={() => openModal(null)} className="mb-6 flex items-center justify-center bg-green-600 hover:bg-green-700 shadow-green-600/50">
+                <PlusCircle className="w-5 h-5 mr-2" /> Tambah Menu Baru
+            </PrimaryButton>
+
+            <h2 className="text-xl font-semibold text-gray-200 mb-4">Daftar Menu ({menu.length})</h2>
+            <div className="space-y-3">
+                {menu.length > 0 ? (
+                    menu.map(item => <MenuManagementItem key={item.id} item={item} />)
+                ) : (
+                    <p className="text-gray-500 text-center py-10">Belum ada menu yang terdaftar.</p>
+                )}
+            </div>
+
+            {isModalOpen && <Modal />}
+        </div>
+    );
+};
+
+/**
+ * Shopping Cart Screen
+ */
+const CartScreen = ({ cart, menu, userState, goBack, setCart, handleCheckout, setMessage }) => {
+    const cartItems = cart.map(cartItem => {
+        const menuItem = menu.find(m => m.id === cartItem.id);
+        return menuItem ? { ...menuItem, quantity: cartItem.quantity } : null;
+    }).filter(item => item !== null);
+
+    const total = cartItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+    const hasSufficientBalance = userState.profile.balance >= total;
+    const isCartEmpty = cartItems.length === 0;
+
+    const updateQuantity = (id, change) => {
+        const newCart = cart.map(item => 
+            item.id === id ? { ...item, quantity: Math.max(1, item.quantity + change) } : item
+        ).filter(item => item.quantity > 0);
+        setCart(newCart);
+    };
+
+    const removeItem = (id) => {
+        setCart(cart.filter(item => item.id !== id));
+        setMessage('Item dihapus dari keranjang.');
+    };
+    
+    const handleCheckoutClick = () => {
+        handleCheckout(cartItems);
+        goBack(); // Return to previous screen after checkout
+    };
+
+    return (
+        <div className="p-4 md:p-6 pt-20 pb-28">
+            <BackButton goBack={goBack} />
+            <h1 className="text-3xl font-bold text-gray-100 mb-6">🛒 Keranjang Belanja Anda</h1>
+            
+            <div className="flex flex-col md:flex-row gap-6">
+                {/* Cart Items */}
+                <div className="md:w-2/3 space-y-4">
+                    {isCartEmpty ? (
+                        <div className="text-center p-10 bg-[#1a2430] rounded-xl text-gray-400">
+                            <ShoppingCart size={48} className="mx-auto mb-3" />
+                            <p className="font-semibold">Keranjang Anda kosong.</p>
+                            <p className="text-sm">Ayo pilih makanan dan minuman favorit Anda!</p>
+                        </div>
+                    ) : (
+                        cartItems.map(item => (
+                            <div key={item.id} className="flex items-center p-4 bg-[#1a2430] rounded-xl shadow-md border-l-4 border-[#1f7a4c]">
+                                <img 
+                                    src={item.imageUrl} 
+                                    alt={item.name} 
+                                    className="w-12 h-12 rounded-lg object-cover mr-4"
+                                    onError={(e) => { e.target.src = `https://placehold.co/48x48/1f7a4c/ffffff?text=${item.name.split(' ').map(n => n[0]).join('')}` }}
+                                />
+                                <div className="flex-grow">
+                                    <h4 className="font-semibold text-gray-100">{item.name}</h4>
+                                    <p className="text-sm text-gray-400">{formatRupiah(item.price)} x {item.quantity}</p>
+                                    <p className="font-bold text-[#1f7a4c]">{formatRupiah(item.price * item.quantity)}</p>
+                                </div>
+                                
+                                <div className="flex items-center space-x-2">
+                                    <button 
+                                        onClick={() => updateQuantity(item.id, -1)} 
+                                        className="p-2 bg-gray-700 rounded-full text-white hover:bg-gray-600 transition-colors"
+                                    >-</button>
+                                    <span className="font-bold text-gray-100 w-4 text-center">{item.quantity}</span>
+                                    <button 
+                                        onClick={() => updateQuantity(item.id, 1)} 
+                                        disabled={item.quantity >= item.stock}
+                                        className="p-2 bg-[#1f7a4c] rounded-full text-white disabled:opacity-50 hover:bg-[#1a6840] transition-colors"
+                                    >+</button>
+                                    <button
+                                        onClick={() => removeItem(item.id)}
+                                        className="p-2 bg-red-600 rounded-full text-white hover:bg-red-700 ml-2"
+                                    >
+                                        <Trash2 size={16} />
+                                    </button>
+                                </div>
+                            </div>
+                        ))
+                    )}
+                </div>
+
+                {/* Summary */}
+                <div className="md:w-1/3 bg-[#1a2430] p-6 rounded-2xl shadow-xl h-fit border border-gray-700">
+                    <h3 className="text-xl font-bold text-gray-100 mb-4">Ringkasan Pesanan</h3>
+                    <div className="flex justify-between text-gray-300 border-b border-gray-700 pb-2 mb-2">
+                        <p>Total Item ({cartItems.length})</p>
+                        <p>{formatRupiah(total)}</p>
+                    </div>
+                    <div className="flex justify-between font-bold text-2xl text-[#1f7a4c] pt-2">
+                        <p>TOTAL BAYAR</p>
+                        <p>{formatRupiah(total)}</p>
+                    </div>
+                    
+                    <div className="mt-4 border-t border-gray-700 pt-4">
+                        <div className="flex justify-between text-gray-300 mb-3">
+                            <p>Saldo Anda Saat Ini</p>
+                            <p className="font-semibold text-yellow-400">{formatRupiah(userState.profile.balance)}</p>
+                        </div>
+                        
+                        <PrimaryButton 
+                            onClick={handleCheckoutClick}
+                            disabled={isCartEmpty || !hasSufficientBalance}
+                            className={`${isCartEmpty || !hasSufficientBalance ? '' : 'bg-green-600 hover:bg-green-700 shadow-green-600/50'}`}
+                        >
+                            {isCartEmpty ? 'Keranjang Kosong' : (hasSufficientBalance ? 'BAYAR SEKARANG' : 'SALDO KURANG')}
+                        </PrimaryButton>
+                        {!hasSufficientBalance && !isCartEmpty && (
+                            <p className="text-red-400 text-sm mt-2 text-center">Saldo Anda tidak cukup untuk transaksi ini.</p>
+                        )}
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+
+/**
+ * Shopping History / Activity Screen
+ */
+const HistoryScreen = ({ history, goBack }) => {
+    return (
+        <div className="p-4 md:p-6 pt-20 pb-28">
+            <BackButton goBack={goBack} />
+            <h1 className="text-3xl font-bold text-gray-100 mb-6">🗓️ Riwayat Belanja</h1>
+
+            <div className="space-y-4">
+                {history.length === 0 ? (
+                    <div className="text-center p-10 bg-[#1a2430] rounded-xl text-gray-400">
+                        <History size={48} className="mx-auto mb-3" />
+                        <p className="font-semibold">Anda belum memiliki riwayat transaksi.</p>
+                        <p className="text-sm">Semua transaksi yang berhasil akan tercatat di sini.</p>
+                    </div>
+                ) : (
+                    history.slice().reverse().map((transaction, index) => (
+                        <div key={index} className="p-4 bg-[#1a2430] rounded-xl shadow-md border-l-4 border-green-500">
+                            <div className="flex justify-between items-start">
+                                <div>
+                                    <h4 className="text-lg font-bold text-green-400">Transaksi Berhasil #{history.length - index}</h4>
+                                    <p className="text-sm text-gray-400">Tanggal: {transaction.date}</p>
+                                </div>
+                                <span className="text-xl font-bold text-green-500">{formatRupiah(transaction.total)}</span>
+                            </div>
+                            <div className="mt-2 space-y-1">
+                                {transaction.items.map((item, itemIndex) => (
+                                    <p key={itemIndex} className="text-gray-300 text-sm">
+                                        &bull; {item.name} ({item.quantity}x) - {formatRupiah(item.price * item.quantity)}
+                                    </p>
+                                ))}
+                            </div>
+                        </div>
+                    ))
+                )}
+            </div>
+        </div>
+    );
+};
+
+
+/**
+ * Main application component.
+ */
+export default function App() {
+  const [appState, setAppState] = useState(() => loadInitialState());
+  const [loading, setLoading] = useState(true);
+  const [currentView, setCurrentView] = useState(
+    appState.userState.isLoggedIn ? 
+      (appState.userState.role.includes('admin') ? 'admin_dashboard' : 'menu') 
+      : 'login'
+  );
+  const [viewHistory, setViewHistory] = useState([currentView]);
+  const [isNavOpen, setIsNavOpen] = useState(false);
+  const [message, setMessage] = useState('');
+
+  const { userState, menu, history, cart } = appState;
+
+  // --- LOCAL STATE MANAGEMENT (Sync with localStorage) ---
+  useEffect(() => {
+    saveStateToLocalStorage(appState);
+    setLoading(false);
+  }, [appState]);
+
+  // --- NAVIGATION HANDLERS ---
+  const setCurrentViewAndPush = (newView) => {
+    if (newView !== viewHistory[viewHistory.length - 1]) {
+      setViewHistory(prev => [...prev, newView]);
+    }
+    setCurrentView(newView);
+    setIsNavOpen(false);
+    // Clear message on view change
+    setMessage(''); 
+  };
+  
+  const goBack = () => {
+    if (viewHistory.length > 1) {
+      const newHistory = viewHistory.slice(0, -1);
+      setViewHistory(newHistory);
+      setCurrentView(newHistory[newHistory.length - 1]);
+      setMessage('');
+    }
+  };
+
+  // --- DATA HANDLERS ---
+  
+  const handleSignOut = () => {
+    const defaultState = loadInitialState();
+    setAppState(prev => ({ 
+        ...defaultState, 
+        menu: prev.menu, // Keep menu changes
+        history: prev.history // Keep history
+    }));
+    setCurrentViewAndPush('login');
+    setMessage('Anda telah berhasil keluar.');
+  };
+
+  const handleMockLogin = (role) => {
+    const defaultProfile = { name: 'Pengunjung', nisNip: '-', class: 'N/A', balance: 0, photoUrl: initialUserState.profile.photoUrl };
+    const mockUser = { ...defaultProfile };
+    let newView = 'menu';
+    
+    if (role === 'siswa') {
+      mockUser.name = 'Siswa Demo';
+      mockUser.nisNip = '123456';
+      mockUser.class = 'X-MIA 1';
+      mockUser.balance = 150000;
+      newView = 'menu';
+    } else if (role === 'admin_kantin') {
+      mockUser.name = 'Admin Kantin';
+      mockUser.nisNip = '999001';
+      newView = 'admin_dashboard';
+    } else {
+      mockUser.name = 'Tamu';
+    }
+
+    setAppState(prev => ({
+        ...prev,
+        userState: { isLoggedIn: true, role, profile: mockUser }
+    }));
+    setCurrentViewAndPush(newView);
+  };
+  
+  const handleUpdateProfile = (updates) => {
+    setAppState(prev => ({
+        ...prev,
+        userState: { 
+            ...prev.userState, 
+            profile: { 
+                ...prev.userState.profile, 
+                ...updates 
+            }
+        }
+    }));
+    setMessage("Profil berhasil diperbarui!");
+  };
+  
+  const handleSaveMenu = (item, editingItem) => {
+    setAppState(prev => {
+        let newMenu;
+        const updatedItem = { ...item, isAvailable: item.stock > 0 };
+
+        if (editingItem) {
+            // Update existing item
+            newMenu = prev.menu.map(m => m.id === item.id ? updatedItem : m);
+            setMessage(`Menu ${item.name} berhasil diperbarui.`);
+        } else {
+            // Add new item
+            newMenu = [...prev.menu, updatedItem];
+            setMessage(`Menu ${item.name} berhasil ditambahkan.`);
+        }
+        return { ...prev, menu: newMenu };
+    });
+  };
+
+  const handleDeleteMenu = (itemId) => {
+    setAppState(prev => ({
+        ...prev,
+        menu: prev.menu.filter(m => m.id !== itemId)
+    }));
+    setMessage("Menu berhasil dihapus.");
+  };
+
+  const handleAddToCart = (item) => {
+    setAppState(prev => {
+        const existingCartItem = prev.cart.find(i => i.id === item.id);
+        const menuItem = prev.menu.find(m => m.id === item.id);
+
+        if (!menuItem || menuItem.stock <= 0) {
+             setMessage('Error: Stok habis atau menu tidak tersedia.');
+             return prev;
+        }
+
+        let newCart;
+        if (existingCartItem) {
+            if (existingCartItem.quantity >= menuItem.stock) {
+                setMessage('Error: Stok menu tidak mencukupi untuk jumlah ini.');
+                return prev;
+            }
+            newCart = prev.cart.map(i => 
+                i.id === item.id ? { ...i, quantity: i.quantity + 1 } : i
+            );
+        } else {
+            newCart = [...prev.cart, { id: item.id, quantity: 1 }];
+        }
+        setMessage(`${item.name} ditambahkan ke keranjang.`);
+        return { ...prev, cart: newCart };
+    });
+  };
+
+  const setCartState = (newCart) => {
+    setAppState(prev => ({ ...prev, cart: newCart }));
+  };
+
+  const handleCheckout = (checkoutItems) => {
+    const total = checkoutItems.reduce((sum, item) => sum + (item.price * item.quantity), 0);
+
+    if (userState.profile.balance < total) {
+        setMessage('Error: Saldo tidak mencukupi untuk menyelesaikan pesanan!');
+        return;
+    }
+
+    // 1. Update Menu Stock
+    const updatedMenu = menu.map(menuItem => {
+        const purchasedItem = checkoutItems.find(i => i.id === menuItem.id);
+        if (purchasedItem) {
+            const newStock = Math.max(0, menuItem.stock - purchasedItem.quantity);
+            return { ...menuItem, stock: newStock, isAvailable: newStock > 0 };
+        }
+        return menuItem;
+    });
+
+    // 2. Update User Balance
+    const newBalance = userState.profile.balance - total;
+    
+    // 3. Create History Entry
+    const newTransaction = {
+        date: new Date().toLocaleString('id-ID'),
+        total: total,
+        items: checkoutItems.map(item => ({ name: item.name, quantity: item.quantity, price: item.price })),
+    };
+
+    setAppState(prev => ({
+        ...prev,
+        menu: updatedMenu,
+        userState: { 
+            ...prev.userState, 
+            profile: { ...prev.userState.profile, balance: newBalance } 
+        },
+        history: [...prev.history, newTransaction],
+        cart: [], // Clear cart after successful checkout
+    }));
+
+    setMessage(`✅ Checkout berhasil! Total ${formatRupiah(total)} telah terbayar.`);
+  };
+
+  // --- RENDER UTILS ---
+
+  const getRoleDisplayName = (role) => {
+    switch(role) {
+      case 'siswa': return 'Siswa';
+      case 'guru': return 'Guru';
+      case 'admin_kantin': return 'Admin Kantin';
+      case 'super_admin': return 'Super Admin';
+      default: return 'Tamu';
+    }
+  }
+
+  const renderContent = () => {
+    if (loading) {
+      return <LoadingSpinner />;
+    }
+
+    if (currentView === 'login' || !userState.isLoggedIn) {
+      return (
+        <LoginScreen onLogin={handleMockLogin} />
+      );
+    }
+    
+    switch (currentView) {
+      case 'menu':
+        return <SiswaMenu menu={menu} onAddToCart={handleAddToCart} user={userState} />;
+      case 'admin_dashboard':
+        return <AdminDashboard setView={setCurrentViewAndPush} />;
+      case 'profile':
+        return <ProfileScreen 
+                    userState={userState} 
+                    goBack={goBack}
+                    handleUpdateProfile={handleUpdateProfile}
+                    getRoleDisplayName={getRoleDisplayName}
+                    setMessage={setMessage}
+                />;
+      case 'menu_admin':
+        return <AdminMenuManagement 
+                    menu={menu} 
+                    goBack={goBack}
+                    setMessage={setMessage}
+                    handleSaveMenu={handleSaveMenu}
+                    handleDeleteMenu={handleDeleteMenu}
+                />;
+      case 'cart':
+        return <CartScreen 
+                    cart={cart} 
+                    menu={menu} 
+                    userState={userState} 
+                    goBack={goBack} 
+                    setCart={setCartState}
+                    handleCheckout={handleCheckout}
+                    setMessage={setMessage}
+                />;
+      case 'history':
+        return <HistoryScreen history={history} goBack={goBack} />;
+      default:
+        return <p className="p-8 text-center text-red-500">Halaman tidak ditemukan.</p>;
+    }
+  };
+  
+  const NavBar = () => (
+    <nav className="fixed top-0 left-0 w-full bg-[#0f172a] shadow-lg border-b border-gray-800 z-50">
+      <div className="flex justify-between items-center p-4">
+        <div className="flex items-center">
+          <h1 className="text-xl font-extrabold text-[#1f7a4c]">CANTINOS</h1>
+          <span className="ml-2 text-gray-400 text-sm hidden sm:inline">| SMAN 1 Dramaga</span>
+        </div>
+
+        {/* Desktop/Logged-in Info */}
+        {userState.isLoggedIn && (
+          <div className="hidden md:flex items-center space-x-4 text-gray-100">
+            <span className="text-sm font-medium">Role: {getRoleDisplayName(userState.role)}</span>
+            <span className="text-sm font-medium text-[#1f7a4c]">{userState.profile.name}</span>
+            <button 
+                onClick={() => setCurrentViewAndPush('profile')}
+                className="flex items-center p-1"
+            >
+                <img 
+                    src={userState.profile.photoUrl} 
+                    alt="P"
+                    className="w-8 h-8 rounded-full object-cover border-2 border-[#1f7a4c]" 
+                    onError={(e) => { e.target.src = 'https://placehold.co/32x32/4a5568/ffffff?text=U' }}
+                />
+            </button>
+            <button 
+              onClick={handleSignOut} 
+              className="px-3 py-1 bg-red-600 hover:bg-red-700 rounded-lg text-sm transition-colors"
+            >
+              Keluar
+            </button>
+          </div>
+        )}
+
+        {/* Mobile Menu Button */}
+        <button 
+          className="md:hidden text-gray-100 p-2 rounded-lg hover:bg-gray-700" 
+          onClick={() => setIsNavOpen(!isNavOpen)}
+        >
+          {isNavOpen ? <X size={24} /> : <Menu size={24} />}
+        </button>
+      </div>
+
+      {/* Mobile Navigation Drawer */}
+      {isNavOpen && (
+        <div className="md:hidden p-4 bg-[#1a2430] border-t border-gray-700">
+          {userState.isLoggedIn ? (
+            <div className="space-y-3">
+              <p className="text-gray-100 font-bold">{userState.profile.name} ({getRoleDisplayName(userState.role)})</p>
+              {userState.role.includes('siswa') && (
+                <button 
+                  className="w-full text-left py-2 text-gray-300 hover:text-[#1f7a4c]"
+                  onClick={() => setCurrentViewAndPush('menu')}
+                >
+                  <ShoppingCart className="inline w-4 h-4 mr-2" /> Menu & Pesanan
+                </button>
+              )}
+              {userState.role.includes('admin_kantin') && (
+                <button 
+                  className="w-full text-left py-2 text-gray-300 hover:text-[#1f7a4c]"
+                  onClick={() => setCurrentViewAndPush('admin_dashboard')}
+                >
+                  <Package className="inline w-4 h-4 mr-2" /> Dashboard Kantin
+                </button>
+              )}
+              
+              <button 
+                  className="w-full text-left py-2 text-gray-300 hover:text-[#1f7a4c]"
+                  onClick={() => setCurrentViewAndPush('profile')}
+                >
+                  <User className="inline w-4 h-4 mr-2" /> Profil
+              </button>
+              
+              <PrimaryButton onClick={handleSignOut} className="bg-red-600 hover:bg-red-700 text-sm">
+                Keluar
+              </PrimaryButton>
+            </div>
+          ) : (
+            <div className="text-gray-400">Silakan login.</div>
+          )}
+        </div>
+      )}
+    </nav>
+  );
+
+  const LoginScreen = ({ onLogin }) => (
+    <div className="flex flex-col items-center justify-center min-h-screen bg-[#0f172a] p-4">
+      <div className="w-full max-w-sm p-8 bg-[#1a2430] rounded-2xl shadow-2xl border border-gray-700">
+        <h1 className="text-3xl font-bold text-center text-[#1f7a4c] mb-6">CANTINOS</h1>
+        <p className="text-center text-gray-400 mb-8">Pilih Peran untuk Akses Aplikasi Demo</p>
+        
+        {/* Placeholder for NIS/NIP Login Form */}
+        <div className="space-y-4">
+          <input 
+            type="text" 
+            placeholder="NIS/NIP" 
+            defaultValue="DemoUser"
+            className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 focus:border-[#1f7a4c] focus:ring-1 focus:ring-[#1f7a4c] outline-none"
+          />
+          <input 
+            type="password" 
+            placeholder="Password" 
+            defaultValue="12345"
+            className="w-full p-3 rounded-xl bg-gray-700 text-gray-100 border border-gray-600 focus:border-[#1f7a4c] focus:ring-1 focus:ring-[#1f7a4c] outline-none"
+          />
+          <PrimaryButton onClick={() => onLogin('siswa')}>
+            Masuk sebagai Siswa
+          </PrimaryButton>
+        </div>
+        
+        <div className="my-6 flex items-center">
+          <div className="flex-grow border-t border-gray-700"></div>
+          <span className="flex-shrink mx-4 text-gray-500 text-sm">LOGIN PERAN LAIN</span>
+          <div className="flex-grow border-t border-gray-700"></div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <PrimaryButton onClick={() => onLogin('admin_kantin')} className="bg-orange-600 hover:bg-orange-700 shadow-orange-600/50 text-sm">
+            Admin Kantin
+          </PrimaryButton>
+          <PrimaryButton onClick={() => onLogin('tamu')} className="bg-gray-600 hover:bg-gray-700 text-sm">
+            Tamu
+          </PrimaryButton>
+        </div>
+      </div>
+      <p className="mt-4 text-xs text-gray-500">Mode Lokal: Data disimpan di browser Anda (Local Storage).</p>
+    </div>
+  );
+  
+  // --- MAIN RENDER ---
+  return (
+    <div className="min-h-screen bg-[#0f172a] font-sans relative">
+      <style>{`
+        /* Custom scrollbar for dark theme */
+        ::-webkit-scrollbar {
+          width: 8px;
+        }
+        ::-webkit-scrollbar-track {
+          background: #1a2430;
+        }
+        ::-webkit-scrollbar-thumb {
+          background: #1f7a4c;
+          border-radius: 4px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+          background: #1a6840;
+        }
+        /* Aesthetic Background Pattern with Emojis */
+        body {
+            background-color: #0f172a;
+        }
+        .main-container {
+            position: relative;
+            background-image: repeating-linear-gradient(45deg, #1a2430 0, #1a2430 1px, transparent 1px, transparent 50px);
+            background-size: 50px 50px;
+        }
+        .emoji-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            opacity: 0.05;
+            overflow: hidden;
+            font-size: 100px;
+            line-height: 1;
+            z-index: 0;
+        }
+        .emoji-overlay > span {
+            position: absolute;
+            animation: float 20s infinite ease-in-out;
+        }
+        .emoji-overlay > span:nth-child(1) { top: 10%; left: 10%; animation-delay: 0s; }
+        .emoji-overlay > span:nth-child(2) { top: 30%; right: 15%; animation-delay: 4s; }
+        .emoji-overlay > span:nth-child(3) { bottom: 20%; left: 5%; animation-delay: 8s; }
+        .emoji-overlay > span:nth-child(4) { top: 50%; left: 70%; animation-delay: 12s; }
+        .emoji-overlay > span:nth-child(5) { bottom: 5%; right: 50%; animation-delay: 16s; }
+        @keyframes float {
+            0%, 100% { transform: translate(0, 0) rotate(0deg); }
+            50% { transform: translate(20px, -20px) rotate(10deg); }
+        }
+      `}</style>
+      
+      <div className="main-container min-h-screen">
+          <div className="emoji-overlay hidden md:block">
+              <span>🍔</span>
+              <span>🥤</span>
+              <span>💰</span>
+              <span>🧑‍🍳</span>
+              <span>🎓</span>
+          </div>
+
+          <NavBar />
+          
+          {/* Global Message/Notification */}
+          {message && (
+              <div className={`p-3 mx-4 my-2 rounded-xl text-sm font-medium ${message.startsWith('Error') ? 'bg-red-800 text-red-100' : 'bg-[#1f7a4c] text-white'} fixed top-16 left-1/2 -translate-x-1/2 z-50 w-full max-w-sm text-center shadow-lg`}>
+                  {message}
+              </div>
+          )}
+
+          {/* Main Content Area */}
+          <main className="relative z-10"> 
+            {renderContent()}
+          </main>
+          
+          {/* Footer / Bottom Nav */}
+          {userState.isLoggedIn && (userState.role === 'siswa' || userState.role === 'tamu') && (
+            <footer className="fixed bottom-0 left-0 w-full bg-[#1a2430] p-3 shadow-2xl border-t border-gray-800 z-50">
+              <div className="flex justify-around text-gray-400">
+                <button onClick={() => setCurrentViewAndPush('menu')} className={`flex flex-col items-center p-1 ${currentView === 'menu' ? 'text-[#1f7a4c]' : 'hover:text-gray-200'}`}>
+                  <Package size={24} />
+                  <span className="text-xs mt-1">Menu</span>
+                </button>
+                <button onClick={() => setCurrentViewAndPush('history')} className={`flex flex-col items-center p-1 ${currentView === 'history' ? 'text-[#1f7a4c]' : 'hover:text-gray-200'}`}>
+                  <History size={24} />
+                  <span className="text-xs mt-1">Riwayat</span>
+                </button>
+                {/* Cart Button */}
+                <button onClick={() => setCurrentViewAndPush('cart')} className={`flex flex-col items-center p-1 relative ${currentView === 'cart' ? 'text-[#1f7a4c]' : 'hover:text-gray-200'}`}>
+                  <ShoppingCart size={24} />
+                  {cart.length > 0 && (
+                      <span className="absolute top-0 right-0 inline-flex items-center justify-center px-2 py-1 text-xs font-bold leading-none text-white transform translate-x-1/2 -translate-y-1/2 bg-red-600 rounded-full">
+                          {cart.reduce((sum, item) => sum + item.quantity, 0)}
+                      </span>
+                  )}
+                  <span className="text-xs mt-1">Keranjang</span>
+                </button>
+                <button onClick={() => setCurrentViewAndPush('profile')} className={`flex flex-col items-center p-1 ${currentView === 'profile' ? 'text-[#1f7a4c]' : 'hover:text-gray-200'}`}>
+                  <User size={24} />
+                  <span className="text-xs mt-1">Profil</span>
+                </button>
+              </div>
+            </footer>
+          )}
+        </div>
+    </div>
+  );
+}
